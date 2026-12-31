@@ -1,4 +1,8 @@
 import json
+
+import re
+from collections import Counter
+
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -34,6 +38,41 @@ def extract(pdf: Path) -> list[Page]:
     return pages
 
 
+CODE = re.compile(r"SPN|FMI|DTC|\b[PBCU]\d{4}\b")
+
+
+def line_key(line: str, page_number: int) -> str:
+    """Ignore the page number, so '3 All rights' matches '4 All rights'."""
+    return re.sub(rf"^{page_number}\s+|\s+{page_number}$", "", line)
+
+
+def remove_repeated(pages: list[Page], edge: int = 3) -> list[Page]:
+    if len(pages) < 3:
+        return pages
+
+    counts = Counter()
+    for page in pages:
+        lines = page.text.split("\n")
+        counts.update({line_key(l, page.page) for l in lines[:edge] + lines[-edge:]})
+
+    repeated = {
+        key for key, n in counts.items()
+        if n > len(pages) / 2 and not CODE.search(key)
+    }
+
+    result = []
+    for page in pages:
+        lines = page.text.split("\n")
+        kept = [
+            line for i, line in enumerate(lines)
+            if not ((i < edge or i >= len(lines) - edge)
+                    and line_key(line, page.page) in repeated)
+        ]
+        if kept:
+            result.append(Page(page.source, page.page, "\n".join(kept)))
+    return result
+
+
 def save(pages: list[Page], output: Path) -> None:
     with output.open("w", encoding="utf-8") as out:
         for page in pages:
@@ -44,7 +83,7 @@ def main() -> None:
     all_pages = []
     for pdf in sorted(DATA_DIR.glob("*.pdf")):
         try:
-            pages = extract(pdf)
+            pages = remove_repeated(extract(pdf))
         except PdfReadError as error:
             print(f"Skipped {pdf.name}: {error}")
             continue
